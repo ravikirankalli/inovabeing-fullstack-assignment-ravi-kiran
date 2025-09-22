@@ -1,0 +1,76 @@
+name: Build & Deploy to Cloud Run
+
+on:
+  push:
+    branches: [ main, 'release/*' ]
+  workflow_dispatch:
+
+env:
+  PROJECT_ID: ${{ secrets.PROJECT_ID }}
+  REGION: ${{ secrets.REGION }}
+  REPO: "inova-docker"
+
+jobs:
+  auth:
+    runs-on: ubuntu-latest
+    outputs:
+      token: ${{ steps.auth.outputs.access_token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v1
+        id: auth
+        with:
+          credentials_json: '${{ secrets.GCP_SA_KEY }}'
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v1
+        with:
+          project_id: ${{ env.PROJECT_ID }}
+          service_account_key: '${{ secrets.GCP_SA_KEY }}'
+
+  build-and-push:
+    needs: auth
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Backend build
+      - name: Build backend Docker image
+        working-directory: ./backend
+        run: |
+          docker build -t ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/backend:${{ github.sha }} .
+          echo "Pushing backend image..."
+          gcloud auth configure-docker ${REGION}-docker.pkg.dev --quiet
+          docker push ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/backend:${{ github.sha }}
+
+      # Frontend build (assumes Flutter is installed in CI)
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build Flutter web
+        working-directory: ./frontend
+        run: |
+          flutter pub get
+          flutter build web --release
+          # build docker image with nginx
+          docker build -t ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/frontend:${{ github.sha }} -f Dockerfile.nginx .
+          gcloud auth configure-docker ${REGION}-docker.pkg.dev --quiet
+          docker push ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/frontend:${{ github.sha }}
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy backend to Cloud Run
+        run: |
+          gcloud run deploy inova-backend \
+            --image ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/backend:${{ github.sha }} \
+            --region ${REGION} --platform managed --allow-unauthenticated \
+            --set-env-vars DB_NAME=inovadb,DB_USER=postgres
+      - name: Deploy frontend to Cloud Run
+        run: |
+          gcloud run deploy inova-frontend \
+            --image ${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/frontend:${{ github.sha }} \
+            --region ${REGION} --platform managed --allow-unauthenticated

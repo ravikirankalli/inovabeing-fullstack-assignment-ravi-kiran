@@ -1,0 +1,13 @@
+# Build stage
+FROM dart:stable AS build
+WORKDIR /app
+COPY pubspec.* /app/
+RUN dart pub get
+COPY . /app
+RUN dart compile exe bin/server.dart -o bin/server
+
+# Runtime stage (small)
+FROM gcr.io/distroless/cc
+COPY --from=build /app/bin/server /server
+EXPOSE 8080
+ENTRYPOINT ["/server"]

@@ -1,0 +1,5 @@
+# Build stage is local or CI. Expect `flutter build web` produced build/web
+FROM nginx:alpine
+COPY build/web/ /usr/share/nginx/html
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
